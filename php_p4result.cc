@@ -119,7 +119,7 @@ P4Result::AppendString( zval *list, const char *str )
         StrBuf m;
         TSRMLS_FETCH();
         m << "P4Result::AppendString() - Error adding string to list.";
-        zend_throw_exception_ex( get_p4_exception_ce(), 0 TSRMLS_CC, m.Text() );
+        zend_throw_exception_ex( get_p4_exception_ce(), 0 TSRMLS_CC, "%s", m.Text() );
     }
 }
 

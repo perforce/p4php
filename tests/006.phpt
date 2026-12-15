@@ -109,6 +109,12 @@ editAndSubmitFileInClientTwo("testresolve2.txt");
 $resolver = new MyResolver();
 $result = $p4->run_resolve($resolver);
 var_dump($result[1]);
+
+// P4_MergeData::run_merge on a directly-constructed instance. With no active
+// merge the internal merge data is NULL, so run_merge returns FALSE immediately
+// without spawning the external P4MERGE tool -- exercising the method safely.
+$md = new P4_MergeData();
+var_dump($md->run_merge());
 ?>
 --CLEAN--
 <?php
@@ -150,3 +156,4 @@ bool(true)
 bool(true)
 bool(true)
 string(56) "Diff chunks: 0 yours + 0 theirs + 0 both + 1 conflicting"
+bool(false)

@@ -9,6 +9,12 @@ define('CLIENT_TWO_NAME', 'test-client-2');
 
 define('SUPER_PASSWORD', 'P4PHP!Super1');
 
+define('TICKET_FILE', DEPOT_ROOT . DIRECTORY_SEPARATOR . '.p4tickets');
+define('ENVIRO_FILE', DEPOT_ROOT . DIRECTORY_SEPARATOR . '.p4enviro');
+
+putenv('P4TICKETS=' . TICKET_FILE);
+putenv('P4ENVIRO=' . ENVIRO_FILE);
+
 function whichP4d()
 {
     // locate p4d binary

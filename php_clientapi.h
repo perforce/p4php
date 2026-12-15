@@ -206,6 +206,15 @@ class PHPClientAPI
     void SetHandler( zval *h );
     void GetHandler( zval *retval );
 
+    void SetBreak( zval *cb );
+    void AddGcZvals( zend_get_gc_buffer *buf ) { ui.AddGcZvals( buf ); }
+
+    void SetRPCRetries( zval *v );
+    void GetRPCRetries( zval *retval );
+
+    void SetAccessToken( zval *t );
+    void GetAccessToken( zval *retval );
+
     // Warnings array
     void GetWarnings( zval *retval );
 
@@ -224,7 +233,8 @@ class PHPClientAPI
     }
     char * GetEVar( const char *key ) { 
         StrRef k(key); 
-        return client.GetEVar(k)->Text(); 
+        StrPtr *v = client.GetEVar(k);
+        return v ? v->Text() : NULL;
     }
 
     // SSO handler
@@ -248,12 +258,16 @@ class PHPClientAPI
     StrBuf ticketFile;
     StrBuf prog;
     StrBuf version;
+    StrBuf accessToken;
+
+    int  rpcRetries;
 
     ErrorLog      *reportLog;
     P4DebugConfig *p4debugHelper;
 
     int  depth;
     bool connected;
+    bool breakInstalled;
     int  apiLevel;
     int  exceptionLevel;
     int  server2;
@@ -268,6 +282,9 @@ class PHPClientAPI
     void Except( const char *func, const char *msg, const char *cmd );
 
     void RunCmd( const char *cmd, int argc, zend_string **argv );
+
+    int  InitConnection( Error *e );
+    void UpdateBreak( bool force = false );
 };
 
 #endif /* PHP_CLIENT_API_H */

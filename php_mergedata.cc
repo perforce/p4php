@@ -32,6 +32,17 @@ extern "C"
     #include "php.h"
 }
 #include "php_mergedata.h"
+#include "php_p4_exception.h"
+#include "zend_exceptions.h"
+
+static bool MergerGone( ClientMerge *merger )
+{
+    if ( merger )
+        return false;
+    zend_throw_exception( get_p4_exception_ce(),
+        "P4_MergeData is only valid during its resolve", 0 );
+    return true;
+}
 
 PHPMergeData::PHPMergeData( ClientUser *ui, ClientMerge *m, StrPtr &hint )
 {
@@ -68,24 +79,32 @@ void PHPMergeData::GetBaseName(zval *return_value)
 
 void PHPMergeData::GetYourPath(zval *return_value)
 {
+    if ( MergerGone( merger ) )
+        return;
     char *yourFileName = merger->GetYourFile()->Name();
     ZVAL_STRINGL(return_value, yourFileName, strlen(yourFileName));
 }
 
 void PHPMergeData::GetTheirPath(zval *return_value)
 {
+    if ( MergerGone( merger ) )
+        return;
     char *theirFileName = merger->GetTheirFile()->Name();
     ZVAL_STRINGL(return_value, theirFileName, strlen(theirFileName));
 }
 
 void PHPMergeData::GetBasePath(zval *return_value)
 {
+    if ( MergerGone( merger ) )
+        return;
     char *baseFileName = merger->GetBaseFile()->Name();
     ZVAL_STRINGL(return_value, baseFileName, strlen(baseFileName));
 }
 
 void PHPMergeData::GetResultPath(zval *return_value)
 {
+    if ( MergerGone( merger ) )
+        return;
     char *resultFileName = merger->GetResultFile()->Name();
     ZVAL_STRINGL(return_value, resultFileName, strlen(resultFileName));
 }
@@ -98,6 +117,8 @@ void PHPMergeData::GetMergeHint(zval *return_value)
 
 void PHPMergeData::RunMergeTool(zval *return_value)
 {
+    if ( MergerGone( merger ) )
+        return;
     Error e;
     ui->Merge( merger->GetBaseFile(), merger->GetTheirFile(),
                merger->GetYourFile(), merger->GetResultFile(), &e );

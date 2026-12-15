@@ -71,6 +71,14 @@ if (PHP_PERFORCE != "no") {
                 apiVersionFile.Close();
                 var ID_API = ID_API_REL + "/" + ID_API_PATCH;
 
+                var apiParts     = ID_API_REL.split(".");
+                var P4APIVER_ID  = (parseInt(apiParts[0], 10) * 256)
+                                 + parseInt(apiParts[1], 10);
+                if (isNaN(P4APIVER_ID)) {
+                    ERROR("(P4PHP) cannot derive the P4API version from (" + ID_API_REL + ")");
+                }
+                ADD_FLAG("CFLAGS_PERFORCE", "/DP4APIVER_ID=" + P4APIVER_ID);
+
                 /* get suppdate info */
                 var versionFile = FSO.OpenTextFile(p4phpPath + "\\Version");
                 var release     = versionFile.ReadAll();

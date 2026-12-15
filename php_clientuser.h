@@ -59,6 +59,14 @@
 #ifndef PHP_CLIENT_USER_H
 #define PHP_CLIENT_USER_H
 
+#if !defined( P4APIVER_ID ) || !( P4APIVER_ID > 0 )
+#error "P4APIVER_ID must be set to the P4API version (year * 256 + release)"
+#endif
+
+#include <vector>
+
+class ClientApi;
+
 class PHPClientSSO : public ClientSSO
 {
     public:
@@ -112,9 +120,25 @@ class PHPClientUser : public ClientUser, public KeepAlive
     virtual int  Resolve( ClientResolveA *m, int preview, Error *e );
     virtual void Finished();
 
-    int          IsAlive() { return alive; }
+    virtual int  IsAlive();
 
     // Local methods
+    void SetKeepAlive( zval *cb );
+    bool HasKeepAlive() { return !Z_ISNULL( keepAlive ); }
+    void AddGcZvals( zend_get_gc_buffer *buf ) {
+        zend_get_gc_buffer_add_zval( buf, &handler );
+        zend_get_gc_buffer_add_zval( buf, &keepAlive );
+        zend_get_gc_buffer_add_zval( buf, &resolver );
+        zend_get_gc_buffer_add_zval( buf, &input );
+    }
+    bool IsCancelled() { return !alive; }
+    bool IsBreakCancelled() { return breakCancelled; }
+    void TakeBreakException();
+
+    void SetClientApi( ClientApi *c ) { clientApi = c; }
+    void StartRun( bool retries );
+    void EndRun();
+
     bool SetInput( zval *i );
     void GetInput( zval *retval );
 
@@ -123,6 +147,7 @@ class PHPClientUser : public ClientUser, public KeepAlive
 
     bool SetHandler( zval *h );
     void GetHandler( zval *retval );
+    bool HasHandler() { return !Z_ISNULL( handler ); }
 
     void SetCommand( const char *c ) { cmd = c; }
     P4Result &GetResults() { return results; }
@@ -143,6 +168,7 @@ class PHPClientUser : public ClientUser, public KeepAlive
     // Debugging Support
     void SetDebug( int d ) { debug = d; }
     static void ArraySlice( zval *input, long offset, long length );
+    int ResolveWith( zval *mergeData );
 
     private:
 
@@ -152,15 +178,28 @@ class PHPClientUser : public ClientUser, public KeepAlive
 
     int         debug;
     int         alive;
+    bool        breakCancelled;
 
     zval        input;
     zval        resolver;
     zval        handler;
+    zval        keepAlive;
+
+    zend_object * breakException;
+
+    ClientApi * clientApi;
+    bool        retryRun;
+    bool        attemptRefused;
+
+    std::vector<Error *> attemptErrors;
+    std::vector<Error *> finishedAttemptErrors;
 
     PHPClientSSO * ssoHandler; 
 
     bool CallOutputMethod( const char * method, zval *data);
     void ProcessOutput( const char * method, zval *data);
+    void ReportError( Error *e );
+    void ClearHeldErrors( std::vector<Error *> &held );
 };
 
 #endif /* PHP_CLIENT_USER_H */

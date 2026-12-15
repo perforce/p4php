@@ -23,6 +23,8 @@ $results = $p4->run_password(SUPER_PASSWORD, "P4Test!Pwd99");
 var_dump($results);
 $p4->password = 'P4Test!Pwd99';
 $p4->run_login('P4Test!Pwd99');
+$status = $p4->run('login', '-s');
+var_dump($status[0]['User'], isset($status[0]['TicketExpiration']));
 $p4->input = array("P4Test!Pwd99", SUPER_PASSWORD, SUPER_PASSWORD);
 $results2 = $p4->run("passwd");
 var_dump($results2);
@@ -89,6 +91,8 @@ array(1) {
   [0]=>
   string(17) "Password updated."
 }
+string(6) "tester"
+bool(true)
 array(1) {
   [0]=>
   string(17) "Password updated."

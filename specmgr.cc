@@ -124,6 +124,9 @@ struct defaultspec {
 	"MaxLockTime;code:407;type:word;len:12;;"
 	"MaxOpenFiles;code:413;type:word;len:12;;"
 	"MaxMemory;code:NNN;type:word;len:12;;"
+	"MaxCost;code:NNN;type:word;len:12;;"
+	"CostThreshold;code:NNN;type:word;len:12;;"
+	"MaxCommands;code:NNN;type:word;len:12;;"
 	"Timeout;code:406;type:word;len:12;;"
 	"IdleTimeout;code:NNN;type:word;len:12;;"
 	"PasswordTimeout;code:409;type:word;len:12;;"
@@ -319,7 +322,7 @@ struct defaultspec {
 	"JobView;code:656;type:line;len:64;;"
 	"Password;code:657;len:32;;"
 	"AuthMethod;code:662;fmt:L;len:10;val:"
-	"perforce/perforce+2fa/ldap/ldap+2fa;;"
+	"perforce/perforce+2fa/ldap/ldap+2fa/idp;;"
 	"Reviews;code:658;type:wlist;len:64;;"
     },
     { 0, 0}
@@ -505,6 +508,12 @@ SpecMgr::SpecToString( const char *type, zval *hash, StrBuf &b, Error *e )
 
     ZEND_HASH_FOREACH_KEY_VAL(ht, index, key, elem)
     {
+        if ( !key ) {
+            e->Set( E_FAILED, "Spec field names must be strings" );
+            b.Clear();
+            return;
+        }
+
         if ( Z_TYPE_P(elem) == IS_REFERENCE ) {
             elem = Z_REFVAL_P( elem );
         }
@@ -512,34 +521,57 @@ SpecMgr::SpecToString( const char *type, zval *hash, StrBuf &b, Error *e )
         switch ( Z_TYPE_P( elem ) ) {
 
         case IS_ARRAY:
-
+        {
             // Need to flatten the list
             ht2 = Z_ARRVAL_P( elem );
-            for (int idx2 = 0; idx2 < zend_hash_num_elements( ht2 ); idx2++ ) {
-                subval = zend_hash_index_find(ht2, idx2);
-                os.Clear();
-
-                os << key->val << idx2;
-                if ( Z_TYPE_P(subval) == IS_REFERENCE ) {
-                    subval = Z_REFVAL_P( subval );
-                }
-                if ( Z_TYPE_P(subval) != IS_STRING ) {
-                    eStr.Set("Encountered non-string value while parsing spec ");
-                    eStr << StrNum( Z_TYPE_P(subval) );
-                    php_error( E_WARNING, eStr.Text(), 1 );
+            int idx2 = 0;
+            ZEND_HASH_FOREACH_VAL(ht2, subval)
+            {
+                ZVAL_DEREF( subval );
+                if ( Z_TYPE_P(subval) == IS_NULL )
                     continue;
+                if ( Z_TYPE_P(subval) == IS_ARRAY || Z_TYPE_P(subval) == IS_OBJECT
+                     || Z_TYPE_P(subval) == IS_RESOURCE ) {
+                    e->Set( E_FAILED, "Cannot convert spec field %field% to a string" ) << key->val;
+                    b.Clear();
+                    return;
                 }
-                specData.Dict()->SetVar( os.Text(), Z_STRVAL_P(subval) );
+                zend_string *sv = zval_get_string( subval );
+                os.Clear();
+                os << key->val << idx2++;
+                specData.Dict()->SetVar( os.Text(), ZSTR_VAL( sv ) );
 
                 if ( PHP_PERFORCE_DEBUG_DATA )
-                {                    
+                {
                     eStr.Clear();
-                    eStr << "... " << os << " -> " << Z_STRVAL_P( subval ) << "\n";
+                    eStr << "... " << os << " -> " << ZSTR_VAL( sv ) << "\n";
                     fprintf( stderr, "%s", eStr.Text() );
                 }
-            }
+                zend_string_release( sv );
+            } ZEND_HASH_FOREACH_END();
 
             break;
+        }
+
+        case IS_NULL:
+            break;
+
+        case IS_OBJECT:
+        case IS_RESOURCE:
+            e->Set( E_FAILED, "Cannot convert spec field %field% to a string" ) << key->val;
+            b.Clear();
+            return;
+
+        case IS_LONG:
+        case IS_DOUBLE:
+        case IS_TRUE:
+        case IS_FALSE:
+        {
+            zend_string *sv = zval_get_string( elem );
+            specData.Dict()->SetVar( key->val, ZSTR_VAL( sv ) );
+            zend_string_release( sv );
+            break;
+        }
 
         case IS_STRING:
             specData.Dict()->SetVar( key->val, Z_STRVAL_P( elem ) );

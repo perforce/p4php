@@ -107,7 +107,7 @@ PHP_METHOD(P4_Resolver, resolve)
     if (strncmp(Z_STRVAL_P(merge_hint), "e", 1) == 0) {
         StrBuf m;
         m << "Standard resolver encountered merge conflict, skipping resolve";
-        php_error(E_WARNING, m.Text(), 1);
+        php_error(E_WARNING, "%s", m.Text());
         ZVAL_STRING(return_value, (char *)"s");
     } else {
         ZVAL_STRING(return_value, (char *)Z_STRVAL_P(merge_hint));

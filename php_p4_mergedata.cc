@@ -141,6 +141,7 @@ PHP_METHOD(P4_MergeData, run_merge)
     obj = Z_P4_MERGEDATA_OBJ_P(getThis());
     if (obj->mergedata != NULL) {
         obj->mergedata->RunMergeTool(return_value);
+        return;
     }
     RETURN_FALSE;
 }
@@ -182,9 +183,9 @@ PHP_METHOD(P4_MergeData, __get)
     if (!found) {
 	zval rv;
       #if (PHP_VERSION_ID < 80000) 
-        return_value = zend_read_property(p4_mergedata_ce, getThis(), name, sizeof(name) - 1, 0, &rv);
+        return_value = zend_read_property(p4_mergedata_ce, getThis(), name, name_len, 0, &rv);
       #else
-        return_value = zend_read_property(p4_mergedata_ce, Z_OBJ_P(getThis()), name, sizeof(name) - 1, 0, &rv);
+        return_value = zend_read_property(p4_mergedata_ce, Z_OBJ_P(getThis()), name, name_len, 0, &rv);
       #endif
     }
 }

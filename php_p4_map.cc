@@ -35,6 +35,8 @@ extern "C"
 #include "php_perforce.h"
 
 #include "php_p4_map.h"
+#include "php_p4_exception.h"
+#include "zend_exceptions.h"
 #include <iostream>
 
 
@@ -193,24 +195,27 @@ PHP_METHOD(P4_Map, __construct)
 PHP_METHOD(P4_Map, join)
 {
     zval *map1, *map2;
-    P4MapMaker *mapmaker = NULL;
     P4MapMaker *retval   = NULL;
 
     if (ZEND_NUM_ARGS() != 2) {
         WRONG_PARAM_COUNT;
     }
 
-    if (zend_parse_parameters(ZEND_NUM_ARGS() TSRMLS_CC, 
-            "zz", &map1, &map2) == FAILURE) {
-        RETURN_NULL();
+    if (zend_parse_parameters(ZEND_NUM_ARGS() TSRMLS_CC,
+            "OO", &map1, p4_map_ce, &map2, p4_map_ce) == FAILURE) {
+        RETURN_THROWS();
     }
 
-    mapmaker = new P4MapMaker; 
-    
     P4MapMaker *map_one = get_map_maker(map1);
     P4MapMaker *map_two = get_map_maker(map2);
-    
-    retval = mapmaker->Join(map_one, map_two);
+
+    if (!map_one || !map_two) {
+        zend_throw_exception(get_p4_exception_ce(),
+            "P4_Map::join() - P4_Map was not constructed", 0);
+        RETURN_THROWS();
+    }
+
+    retval = P4MapMaker::Join(map_one, map_two);
 
     // Create a P4_Map instance 
     zend_class_entry *ce;
@@ -229,6 +234,7 @@ PHP_METHOD(P4_Map, join)
 
     // replace P4MapMaker instance 
     p4map_object *obj = Z_P4MAP_OBJ_P(return_value);
+    delete obj->mapmaker;
     obj->mapmaker = retval;
 
     zval_dtor(&func);
@@ -390,6 +396,7 @@ PHP_METHOD(P4_Map, reverse)
     
     // create and assign new mapmaker
     p4map_object *obj = Z_P4MAP_OBJ_P(return_value);
+    delete obj->mapmaker;
     obj->mapmaker = mapmaker_cp;
     zval_dtor(&func);
 }

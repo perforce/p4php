@@ -1,7 +1,7 @@
                            Release Notes for
                          P4PHP, P4 API for PHP
 
-                            Version 2026.1
+                            Version 2026.2
 
 Introduction
 
@@ -17,6 +17,14 @@ Introduction
     To determine the version of your P4PHP, run the following command:
 
     php --ri perforce
+
+--------------------------------------------------------------------------
+
+Important End-of-Life Notice
+
+    This release of P4PHP is the last to support and test against
+    PHP 8.2.x, which reaches end of life on December 31, 2026. This is
+    part of our commitment to focus on supported technology platforms.
 
 --------------------------------------------------------------------------
 
@@ -53,17 +61,17 @@ Compatibility Statements
 
     Server Compatibility
 
-        This release of P4PHP supports the 2026.1 P4 Server.
+        This release of P4PHP supports the 2026.2 P4 Server.
         Older releases might work but are not supported.
 
     API Compatibility
 
-        This release of P4PHP requires the 2026.1 (2026.1/2951233) P4 C/C++ API.
+        This release of P4PHP requires the 2026.2 (2026.2/3151160) P4 C/C++ API.
         Older releases will not work and will fail to compile.
 
     OpenSSL compatibility
 
-        The 2026.1 server requires OpenSSL 3.x.x.
+        The 2026.2 server requires OpenSSL 3.5.x.
         It is recommended to use the latest available patch version.
 
     PHP compatibility
@@ -76,10 +84,10 @@ Compatibility Statements
         following platforms:
 
             Linux kernel 2.6+ for Intel(x86_64)
-                Ubuntu 22.04, 24.04
+                Ubuntu 22.04, 24.04, 26.04
                 Rocky Linux 9, 10
             Linux kernel 2.6+ for ARM(aarch64)
-                Ubuntu 22.04, 24.04
+                Ubuntu 22.04, 24.04, 26.04
                 Rocky Linux 9, 10
             Windows for Intel(ntx64)
                 Server 2016, 2019, 2022, 2025
@@ -155,6 +163,52 @@ Key to symbols used in change notes below.
       * -- requires new P4PHP
      ** -- requires P4PHP built with new P4 C/C++ API
     *** -- requires new p4d server program
+
+--------------------------------------------------------------------------
+
+New functionality in 2026.2 (2026.2/3175536) (2026/12/09)
+
+    #3157739 (Job #142110) * ** ***
+        This release of P4PHP is built against P4 C/C++ API 2026.2.
+        Updated the stored spec templates to match the 2026.2 P4 Server
+        specs: the group spec adds the MaxCost, CostThreshold and
+        MaxCommands fields, and the user spec AuthMethod field accepts idp.
+
+    #3157717 (Job #140344) *
+        Added set_break(), which sets a callable that is called while a
+        command runs. Returning false cancels the command, which reports
+        "Command cancelled." and reconnects. Passing null removes it.
+
+    #3157742 (Job #142106) * ** ***
+        Added the rpc_retries property, to retry a command refused by the
+        server's rate limit. Requires the 2026.2 P4 C/C++ API.
+
+    #3157742 (Job #142106) * ** ***
+        Added the access_token property, to connect with an access token.
+        Requires the 2026.2 P4 C/C++ API.
+
+    #3157773 #3159955 (Job #135071)
+        Added support for Ubuntu 26.04
+
+    #3157868 (Job #143420)
+        The Windows builds are now built and tested with OpenSSL 3.5, as
+        OpenSSL 3.0 has reached end of life. At run time P4PHP uses the
+        OpenSSL that PHP provides.
+
+Bugs fixed in 2026.2 (2026.2/3175536) (2026/12/09)
+
+    #3157742 (Job #142106) *
+        P4_MergeData::run_merge() now returns the merge tool's result. Before,
+        it returned false even when the merge tool succeeded.
+
+    #3157749 (Job #143124) *
+        An exception thrown in an output handler now stops the command and
+        reaches the caller unchanged. Before, the command ran to the end.
+
+    #3157723 (Job #139674) *
+        P4_Map keeps the case sensitivity set with set_case_sensitive()
+        through reverse() and join(). Before, reverse() fell back to the
+        platform default.
 
 --------------------------------------------------------------------------
 

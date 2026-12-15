@@ -67,6 +67,7 @@ class P4MapMaker
     private:
 	void		SplitMapping( const StrPtr &in, StrBuf &l, StrBuf &r );
 	MapApi *	map;
+	int		caseMode;
 };
 
 #endif /* PHP_P4MAPMAKER */

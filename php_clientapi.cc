@@ -66,7 +66,11 @@ PHPClientAPI::PHPClientAPI() : ui( &specMgr )
 {
     connected = false;
     depth = 0;
+    breakInstalled = false;
+    rpcRetries = 0;
     server2 = 0;
+
+    ui.SetClientApi( &client );
     exceptionLevel = 2;
     enviro = new Enviro;
     prog = "P4PHP";
@@ -121,6 +125,7 @@ PHPClientAPI::~PHPClientAPI()
     if ( connected )
     {
         Error e;
+        client.SetBreak( NULL );
         client.Final( &e );
     }
 
@@ -242,16 +247,49 @@ PHPClientAPI::Run( zend_string **strArgs, int argc, zval *retval )
     ui.SetCommand( ZSTR_VAL(strArgs[0]) );
     ui.Reset();
 
+    int fatals = client.GetFatals();
     depth++;
+#if P4APIVER_ID >= ( 2026 << 8 | 2 )
+    client.SetRPCRetries( rpcRetries );
+#endif
+    ui.StartRun( rpcRetries > 0 );
     RunCmd( ZSTR_VAL(strArgs[0]), argc, strArgs );
+    ui.EndRun();
     depth--;
+
+    UpdateBreak();
+
+    if ( ( client.Dropped() && ui.IsCancelled() ) || client.GetFatals() > fatals )
+    {
+        if ( ui.IsBreakCancelled() )
+        {
+            Error cancelled;
+            cancelled.Set( E_FAILED, "Command cancelled." );
+            ui.GetResults().AddError( &cancelled );
+        }
+
+        Error closeErr;
+        client.SetBreak( NULL );
+        client.Final( &closeErr );
+        breakInstalled = false;
+        connected = false;
+
+        Error reconnectErr;
+        if ( !InitConnection( &reconnectErr ) )
+            ui.GetResults().AddError( &reconnectErr );
+    }
+
+    ui.TakeBreakException();
 
     P4Result &results = ui.GetResults();
     results.GetOutput( retval );
 
+    if ( EG( exception ) )
+        return;
+
     if ( results.ErrorCount() && exceptionLevel )
     {
-        Except( "P4.run()", "Errors during command execution", 
+        Except( "P4.run()", "Errors during command execution",
             cmdString.Text() );
     }
 
@@ -278,6 +316,13 @@ PHPClientAPI::Connect()
              << "Connecting to Perforce" << std::endl;
     }
 
+    if ( depth )
+    {
+        Except( "P4.connect()", "Can't connect while a command is running." );
+        ZVAL_FALSE( &retval );
+        return retval;
+    }
+
     if ( connected )
     {
         php_error( E_WARNING,
@@ -292,22 +337,54 @@ PHPClientAPI::Connect()
              << "Initializing ClientAPI" << std::endl;
     }
     
-    client.Init( &e );
-
-    if ( e.Test() && exceptionLevel )
+    if ( InitConnection( &e ) )
     {
-        connected = false;
-        Except( "P4.connect()", &e );
-        ZVAL_FALSE( &retval );
+        if ( PHP_PERFORCE_DEBUG )
+            std::cerr << "[P4] Client Connected" << std::endl;
+
+        ZVAL_TRUE( &retval );
         return retval;
     }
 
-    if ( PHP_PERFORCE_DEBUG )
-        std::cerr << "[P4] Client Connected" << std::endl;
+    if ( exceptionLevel )
+        Except( "P4.connect()", &e );
+
+    ZVAL_FALSE( &retval );
+    return retval;
+}
+
+int
+PHPClientAPI::InitConnection( Error *e )
+{
+    client.Init( e );
+
+    if ( e->Test() )
+    {
+        connected = false;
+        return 0;
+    }
 
     connected = true;
-    ZVAL_TRUE( &retval );
-    return retval;
+    UpdateBreak( true );
+    return 1;
+}
+
+void
+PHPClientAPI::UpdateBreak( bool force )
+{
+    if ( !connected )
+        return;
+
+    bool wanted = ui.HasHandler() || ui.HasKeepAlive();
+
+    if ( depth && !wanted )
+        return;
+
+    if ( !force && wanted == breakInstalled )
+        return;
+
+    client.SetBreak( wanted ? &ui : NULL );
+    breakInstalled = wanted;
 }
 
 //
@@ -317,6 +394,12 @@ PHPClientAPI::Connect()
 void
 PHPClientAPI::Disconnect()
 {
+    if ( depth )
+    {
+        Except( "P4.disconnect()", "Can't disconnect while a command is running." );
+        return;
+    }
+
     if ( !connected )
     {
         php_error( E_WARNING,
@@ -325,7 +408,10 @@ PHPClientAPI::Disconnect()
     }
 
     Error e;
+    client.SetBreak( NULL );
     client.Final( &e );
+
+    breakInstalled = false;
 
     // Clear the specdef cache.
     specMgr.Reset();
@@ -523,6 +609,13 @@ PHPClientAPI::GetCwd( zval *retval )
 void
 PHPClientAPI::SetTicketFile( zval *t )
 {
+    if ( Z_TYPE_P( t ) != IS_STRING )
+    {
+        zend_type_error( "P4::$ticket_file must be of type string, %s given",
+            zend_zval_type_name( t ) );
+        return;
+    }
+
     ticketFile = Z_STRVAL_P( t );
     client.SetTicketFile( ticketFile.Text() );
 }
@@ -566,7 +659,27 @@ void
 PHPClientAPI::SetApiLevel( zval *level )
 {
     StrBuf  b;
-    apiLevel = (int) Z_LVAL_P( level );
+    zend_long l;
+
+    if ( Z_TYPE_P( level ) == IS_LONG )
+        l = Z_LVAL_P( level );
+    else if ( Z_TYPE_P( level ) != IS_STRING
+              || is_numeric_string( Z_STRVAL_P( level ), Z_STRLEN_P( level ),
+                                    &l, NULL, 0 ) != IS_LONG )
+    {
+        zend_type_error( "P4::$api_level must be of type int, %s given",
+            zend_zval_type_name( level ) );
+        return;
+    }
+
+    if ( l < INT_MIN || l > INT_MAX )
+    {
+        zend_value_error( "P4::$api_level must be between %d and %d",
+            INT_MIN, INT_MAX );
+        return;
+    }
+
+    apiLevel = (int) l;
     b << apiLevel;
     client.SetProtocol( "api", b.Text() );
 }
@@ -893,11 +1006,120 @@ PHPClientAPI::GetSSOFailResult( zval *retval )
 void
 PHPClientAPI::SetHandler( zval *h )
 {
-    if ( ui.SetHandler( h ) && Z_TYPE_P( h ) == IS_OBJECT ) {
-        client.SetBreak( &ui );
-    } else {
-        client.SetBreak( NULL );
+    ui.SetHandler( h );
+    UpdateBreak();
+}
+
+void
+PHPClientAPI::SetBreak( zval *cb )
+{
+    ui.SetKeepAlive( cb );
+    UpdateBreak();
+}
+
+void
+PHPClientAPI::SetRPCRetries( zval *v )
+{
+#if P4APIVER_ID >= ( 2026 << 8 | 2 )
+    zend_long l = 0;
+    double d = 0;
+    zend_uchar type = Z_TYPE_P( v );
+
+    if ( type == IS_LONG )
+        l = Z_LVAL_P( v );
+    else if ( type == IS_DOUBLE )
+        d = Z_DVAL_P( v );
+    else if ( type == IS_STRING )
+    {
+        type = is_numeric_string( Z_STRVAL_P( v ), Z_STRLEN_P( v ), &l, &d, 0 );
+        if ( !type )
+        {
+            zend_type_error( "P4::$rpc_retries must be of type int, string given" );
+            return;
+        }
     }
+    else
+    {
+        type = IS_LONG;
+        l = zval_get_long( v );
+    }
+
+    if ( type == IS_DOUBLE )
+    {
+        if ( zend_isnan( d ) || d != floor( d ) )
+        {
+            zend_type_error( "P4::$rpc_retries must be of type int, float given" );
+            return;
+        }
+        if ( d < 0 )
+        {
+            Except( "P4.rpc_retries", "rpc_retries can't be negative." );
+            return;
+        }
+        if ( d > INT_MAX )
+        {
+            Except( "P4.rpc_retries", "rpc_retries is too large." );
+            return;
+        }
+        l = (zend_long) d;
+    }
+
+    if ( l < 0 )
+    {
+        Except( "P4.rpc_retries", "rpc_retries can't be negative." );
+        return;
+    }
+
+    if ( l > INT_MAX )
+    {
+        Except( "P4.rpc_retries", "rpc_retries is too large." );
+        return;
+    }
+
+    rpcRetries = (int) l;
+#else
+    Except( "P4.rpc_retries", "rpc_retries requires P4API 2026.2 or later." );
+#endif
+}
+
+void
+PHPClientAPI::GetRPCRetries( zval *retval )
+{
+#if P4APIVER_ID >= ( 2026 << 8 | 2 )
+    ZVAL_LONG( retval, rpcRetries );
+#else
+    Except( "P4.rpc_retries", "rpc_retries requires P4API 2026.2 or later." );
+#endif
+}
+
+void
+PHPClientAPI::SetAccessToken( zval *t )
+{
+#if P4APIVER_ID >= ( 2026 << 8 | 2 )
+    if ( Z_TYPE_P( t ) == IS_NULL )
+        accessToken = "";
+    else if ( Z_TYPE_P( t ) == IS_STRING )
+        accessToken.Set( Z_STRVAL_P( t ), Z_STRLEN_P( t ) );
+    else
+    {
+        Except( "P4.access_token", "access_token must be a string or null." );
+        return;
+    }
+
+    client.SetAccessToken( &accessToken );
+#else
+    Except( "P4.access_token", "access_token requires P4API 2026.2 or later." );
+#endif
+}
+
+void
+PHPClientAPI::GetAccessToken( zval *retval )
+{
+#if P4APIVER_ID >= ( 2026 << 8 | 2 )
+    ZVAL_STRINGL( retval, accessToken.Text(), accessToken.Length() );
+#else
+    Except( "P4.access_token", "access_token requires P4API 2026.2 or later." );
+#endif
 }
 
 //
@@ -1018,7 +1240,7 @@ PHPClientAPI::Except( const char *func, const char *msg )
     TSRMLS_FETCH();
 
     zend_throw_exception_ex( get_p4_exception_ce(),
-        0 TSRMLS_CC, m.Text() );
+        0 TSRMLS_CC, "%s", m.Text() );
 }
 
 //

@@ -24,6 +24,7 @@
  */
 
 #include "clientapi.h"
+#include "msgrpc.h"
 #include "spec.h"
 #include "diff.h"
 #include "strtable.h"
@@ -34,6 +35,7 @@ extern "C"
 {
     #include "php.h"
 }
+#include "Zend/zend_exceptions.h"
 #include "php_macros.h"
 #include "specmgr.h"
 #include "php_p4result.h"
@@ -42,6 +44,7 @@ extern "C"
 #include "php_p4_output_handler.h"
 #include "php_mergedata.h"
 #include "php_p4_mergedata.h"
+#include "php_p4_exception.h"
 
 #include <iostream>
 #include <iomanip>
@@ -55,6 +58,13 @@ PHPClientUser::PHPClientUser( SpecMgr *s )
     ZVAL_NULL(&input);
     ZVAL_NULL(&resolver);
     ZVAL_NULL(&handler);
+    ZVAL_NULL(&keepAlive);
+
+    breakException = NULL;
+
+    clientApi = NULL;
+    retryRun = false;
+    attemptRefused = false;
 
     Reset();
 }
@@ -77,18 +87,170 @@ PHPClientUser::~PHPClientUser()
 	zval_dtor(&handler);
         ZVAL_NULL(&handler);
     }
+    if ( Z_TYPE(keepAlive) != IS_NULL ) {
+	zval_dtor(&keepAlive);
+        ZVAL_NULL(&keepAlive);
+    }
+    if ( breakException ) {
+        OBJ_RELEASE( breakException );
+        breakException = NULL;
+    }
+
+    ClearHeldErrors( attemptErrors );
+    ClearHeldErrors( finishedAttemptErrors );
+}
+
+void PHPClientUser::ClearHeldErrors( std::vector<Error *> &held )
+{
+    for ( size_t i = 0; i < held.size(); i++ )
+        delete held[ i ];
+    held.clear();
+}
+
+void PHPClientUser::StartRun( bool retries )
+{
+    ClearHeldErrors( attemptErrors );
+    ClearHeldErrors( finishedAttemptErrors );
+    attemptRefused = false;
+    retryRun = retries;
+}
+
+void PHPClientUser::EndRun()
+{
+    if ( !retryRun )
+        return;
+
+    retryRun = false;
+
+    for ( size_t i = 0; i < finishedAttemptErrors.size(); i++ )
+        ReportError( finishedAttemptErrors[ i ] );
+    for ( size_t i = 0; i < attemptErrors.size(); i++ )
+        ReportError( attemptErrors[ i ] );
+
+    ClearHeldErrors( finishedAttemptErrors );
+    ClearHeldErrors( attemptErrors );
+
+    zval_dtor( &input );
+    ZVAL_NULL( &input );
 }
 
 void PHPClientUser::Reset()
 {
     alive = 1;
+    breakCancelled = false;
+
+    if ( breakException ) {
+        OBJ_RELEASE( breakException );
+        breakException = NULL;
+    }
 
     results.Reset();
     // input data is untouched
 }
 
+void PHPClientUser::SetKeepAlive( zval *cb )
+{
+    zval old;
+
+    ZVAL_COPY_VALUE( &old, &keepAlive );
+
+    if ( cb && Z_TYPE_P( cb ) != IS_NULL )
+        ZVAL_COPY( &keepAlive, cb );
+    else
+        ZVAL_NULL( &keepAlive );
+
+    if ( Z_TYPE( old ) != IS_NULL )
+        zval_ptr_dtor( &old );
+}
+
+int PHPClientUser::IsAlive()
+{
+    if ( !alive || Z_ISNULL( keepAlive ) )
+        return alive;
+
+    TSRMLS_FETCH();
+
+    if ( EG( exception ) )
+        return alive;
+
+    zval callable, result;
+
+    ZVAL_COPY( &callable, &keepAlive );
+    ZVAL_UNDEF( &result );
+
+    call_user_function( NULL, NULL, &callable, &result, 0, NULL TSRMLS_CC );
+
+    zval_ptr_dtor( &callable );
+
+    if ( EG( exception ) )
+    {
+        if ( !breakException )
+        {
+            breakException = EG( exception );
+            EG( exception ) = NULL;
+        }
+        else
+        {
+            zend_clear_exception();
+        }
+
+        alive = 0;
+        breakCancelled = true;
+    }
+    else if ( Z_TYPE( result ) == IS_FALSE
+           || ( Z_TYPE( result ) == IS_LONG   && Z_LVAL( result ) == 0 )
+           || ( Z_TYPE( result ) == IS_DOUBLE && Z_DVAL( result ) == 0 ) )
+    {
+        alive = 0;
+        breakCancelled = true;
+    }
+
+    if ( !Z_ISUNDEF( result ) )
+        zval_ptr_dtor( &result );
+
+    return alive;
+}
+
+void PHPClientUser::TakeBreakException()
+{
+    if ( !breakException )
+        return;
+
+    zend_object *e = breakException;
+    breakException = NULL;
+
+    TSRMLS_FETCH();
+
+    if ( EG( exception ) )
+    {
+        OBJ_RELEASE( e );
+        return;
+    }
+
+    zval z;
+    ZVAL_OBJ( &z, e );
+    zend_throw_exception_object( &z );
+}
+
 void PHPClientUser::Finished()
 {
+    if ( retryRun )
+    {
+        ClearHeldErrors( finishedAttemptErrors );
+        finishedAttemptErrors.swap( attemptErrors );
+
+#if P4APIVER_ID >= ( 2026 << 8 | 2 )
+        if ( clientApi && ( !alive || ( !attemptRefused && clientApi->Dropped() ) ) )
+            clientApi->SetRPCRetries( 0 );
+#endif
+
+        if ( attemptRefused )
+        {
+            attemptRefused = false;
+            return;
+        }
+    }
+
     if ( PHP_PERFORCE_DEBUG_CALLS && ! Z_ISNULL( input )  )
         std::cerr << "[P4] Cleaning up saved input" << std::endl;
 
@@ -97,6 +259,22 @@ void PHPClientUser::Finished()
 }
 
 void PHPClientUser::HandleError( Error *e )
+{
+#if P4APIVER_ID >= ( 2026 << 8 | 2 )
+    if ( retryRun && ( attemptRefused || e->CheckIds( MsgRpc::RateLimit ) ) )
+    {
+        Error *held = new Error;
+        *held = *e;
+        attemptErrors.push_back( held );
+        attemptRefused = true;
+        return;
+    }
+#endif
+
+    ReportError( e );
+}
+
+void PHPClientUser::ReportError( Error *e )
 {
     if ( PHP_PERFORCE_DEBUG_CALLS )
         std::cerr << "[P4] HandleError()" << std::endl;
@@ -135,6 +313,7 @@ void PHPClientUser::HandleError( Error *e )
             default:
                 report = CallOutputMethod("outputError",   &str);
         }
+        zval_ptr_dtor(&str);
     }
 
     if (report)
@@ -154,7 +333,16 @@ bool PHPClientUser::CallOutputMethod( const char * method, zval *data)
     TSRMLS_FETCH();
 
     ZVAL_STRING(&func, method);
-    call_user_function(NULL, &handler, &func, &result, 1, data TSRMLS_CC);
+    ZVAL_UNDEF(&result);
+    int status = call_user_function(NULL, &handler, &func, &result, 1, data TSRMLS_CC);
+    zval_ptr_dtor(&func);
+
+    if ( status == FAILURE || EG( exception ) )
+    {
+        zval_ptr_dtor(&result);
+        alive = 0;
+        return false;
+    }
 
     convert_to_long(&result);
 
@@ -385,19 +573,28 @@ void PHPClientUser::InputData( StrBuf *strbuf, Error *e )
         // treat a hash as a spec, copy it's string representation to strbuf.
         if ( isHash ) {
             StrPtr *specDef = varList->GetVar( "specdef" );
-            specMgr->AddSpecDef( cmd.Text(), specDef->Text() );
+            if ( specDef )
+                specMgr->AddSpecDef( cmd.Text(), specDef->Text() );
             specMgr->SpecToString( cmd.Text(), &input, *strbuf, e );
+            if ( e->Test() )
+                strbuf->Clear();
             return;
         }
 
         // handle one element of a vector at a time. Note, only strings are
         // supported at this time.
         unsigned int argc = zend_hash_num_elements( ht );
-        zval *val = zend_hash_index_find( ht, 0 );
+        zval *val = zend_hash_get_current_data_ex( ht, &pos );
+
+        if ( !val ) {
+            php_error( E_WARNING,
+                "P4::run() - Expected user input, found none. Missing call to P4::input?" );
+            return;
+        }
 
         if ( Z_TYPE_P( val ) == IS_STRING ) {
-	    ArraySlice( &input, 1, argc );
 	    strbuf->Set( Z_STRVAL_P(val)  );
+	    ArraySlice( &input, 1, argc );
         }
     }
 
@@ -416,6 +613,9 @@ void PHPClientUser::Prompt( const StrPtr &msg, StrBuf &rsp, int noEcho, Error *e
 int PHPClientUser::Resolve( ClientMerge *m, Error *e )
 {
     TSRMLS_FETCH();
+
+    if ( EG( exception ) )
+        return CMS_QUIT;
 
     // if no resolver is defined, default to using the merger's resolve
     // if p4->input is set. otherwise bail out of the resolve.
@@ -451,7 +651,20 @@ int PHPClientUser::Resolve( ClientMerge *m, Error *e )
     }
 
     zval mergeData = MkMergeInfo( m, t );
+    int status = ResolveWith( &mergeData );
 
+    if ( Z_TYPE( mergeData ) == IS_OBJECT ) {
+        p4_mergedata_object *mo = php_p4_mergedata_object_fetch_object( Z_OBJ( mergeData ) );
+        if ( mo->mergedata )
+            mo->mergedata->Invalidate();
+    }
+    zval_ptr_dtor( &mergeData );
+
+    return status;
+}
+
+int PHPClientUser::ResolveWith( zval *mergeData )
+{
     for( int loop=0 ; loop < 10 ; loop++ )
     {
         // call resolve method on resolver
@@ -463,7 +676,7 @@ int PHPClientUser::Resolve( ClientMerge *m, Error *e )
         ZVAL_STRING(&func, "resolve");
 
         zval params[1];
-        params[0] = mergeData;
+        ZVAL_COPY_VALUE( &params[0], mergeData );
 
         if (call_user_function(NULL, &resolver, &func, &result, 1, params TSRMLS_CC) != SUCCESS) {
             php_error( E_WARNING,
@@ -473,10 +686,12 @@ int PHPClientUser::Resolve( ClientMerge *m, Error *e )
         zval_dtor(&func);
 
         if (Z_TYPE(result) != IS_STRING) {
+            zval_ptr_dtor(&result);
             return CMS_QUIT;
         }
 
         StrBuf reply = Z_STRVAL( result );
+        zval_ptr_dtor(&result);
 
 	if( reply == "ay" )         return CMS_YOURS;
 	else if( reply == "at" )    return CMS_THEIRS;
@@ -489,7 +704,7 @@ int PHPClientUser::Resolve( ClientMerge *m, Error *e )
             warning << reply;
             warning << "', skipping resolve";
 
-            php_error( E_WARNING, warning.Text(), 1);
+            php_error( E_WARNING, "%s", warning.Text() );
             return CMS_QUIT;
         }
     }
@@ -503,8 +718,9 @@ int PHPClientUser::Resolve( ClientMerge *m, Error *e )
 // don't allow action resovle; we don't support it in this version
 int PHPClientUser::Resolve( ClientResolveA *m, int preview, Error *e )
 {
-    php_error( E_ERROR,
-        "P4::resolve() - Action resolve is not supported in this version of p4-php.", 1 );
+    if ( !EG( exception ) )
+        zend_throw_exception( get_p4_exception_ce(),
+            "P4::resolve() - Action resolve is not supported in this version of p4-php.", 0 );
 
     return CMS_QUIT;
 }
@@ -547,6 +763,7 @@ bool PHPClientUser::SetInput( zval *i )
 
     if ( Z_TYPE(input) != IS_NULL ) {
 	zval_dtor(&input);
+	ZVAL_NULL(&input);
     }
 
     if ( Z_TYPE_P( i ) == IS_OBJECT )
@@ -599,6 +816,7 @@ bool PHPClientUser::SetResolver( zval *r )
 
     if ( Z_TYPE(resolver) != IS_NULL ) {
 	zval_dtor(&resolver);
+	ZVAL_NULL(&resolver);
     }
 
     // check # 1 - make sure r is an object
@@ -694,7 +912,10 @@ void PHPClientUser::ArraySlice( zval *input, long offset, long length  )
     call_user_function(EG(function_table), NULL, &func, &tmp, 2, params TSRMLS_CC);
 
     // copy result to input array, then free result.
+    zval old;
+    ZVAL_COPY_VALUE(&old, input);
     ZVAL_COPY_VALUE(input, &tmp);
+    zval_ptr_dtor(&old);
 
     zval_dtor(&func);
 }
@@ -751,11 +972,11 @@ PHPClientSSO::Authorize( StrDict &vars, int maxLength, StrBuf &strbuf )
                 // handle one element of a vector at a time. Note, only strings
                 // are supported at this time.
                 unsigned int argc = zend_hash_num_elements( ht );
-                zval *val = zend_hash_index_find( ht, 0 );
+                zval *val = zend_hash_get_current_data_ex( ht, &pos );
 
-                if( Z_TYPE_P( val ) == IS_STRING ) {
-                    PHPClientUser::ArraySlice( &result, 1, argc );
+                if( val && Z_TYPE_P( val ) == IS_STRING ) {
                     strbuf.Set( Z_STRVAL_P(val)  );
+                    PHPClientUser::ArraySlice( &result, 1, argc );
                 }
             }
         }

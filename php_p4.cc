@@ -130,6 +130,9 @@ ZEND_BEGIN_ARG_INFO(__p4_set_evar_args, 0)
     ZEND_ARG_INFO(0,key)
     ZEND_ARG_INFO(0,value)
 ZEND_END_ARG_INFO()
+ZEND_BEGIN_ARG_INFO(__p4_set_break_args, 0)
+    ZEND_ARG_INFO(0,callback)
+ZEND_END_ARG_INFO()
 
 
 // member function argument describtions:
@@ -168,6 +171,9 @@ static property_t p4_properties[] = {
                &PHPClientAPI::SetSSOPassResult, &PHPClientAPI::GetSSOPassResult,   true  },
     { "ssofailresult",
                &PHPClientAPI::SetSSOFailResult, &PHPClientAPI::GetSSOFailResult,   true  },
+    { "rpc_retries", &PHPClientAPI::SetRPCRetries,  &PHPClientAPI::GetRPCRetries,  true  },
+    { "access_token",
+               &PHPClientAPI::SetAccessToken,  &PHPClientAPI::GetAccessToken,      true  },
 
     /* Read-Only Properties */
     { "errors",        NULL, &PHPClientAPI::GetErrors,      true },
@@ -205,6 +211,7 @@ static zend_function_entry perforce_p4_functions[] = {
     PHP_ME(P4, set_evar,     __p4_set_evar_args,        ZEND_ACC_PUBLIC)
     PHP_ME(P4, get_evar,     __p4_env_args,             ZEND_ACC_PUBLIC)
     PHP_ME(P4, set_trace,    __p4_no_args,              ZEND_ACC_PUBLIC)
+    PHP_ME(P4, set_break,    __p4_set_break_args,       ZEND_ACC_PUBLIC)
     { NULL, NULL, NULL }
 };
 
@@ -216,10 +223,15 @@ void p4_object_free_storage(zend_object *object TSRMLS_DC)
     zend_object_std_dtor(object TSRMLS_CC);
 }
 
-static void p4_object_destroy(zend_object *object TSRMLS_DC)
+static HashTable *p4_get_gc(zend_object *object, zval **table, int *n)
 {
     p4_object *obj = php_p4_object_fetch_object(object);
-    zend_objects_destroy_object(object);
+    zend_get_gc_buffer *buf = zend_get_gc_buffer_create();
+    if (obj->client) {
+        obj->client->AddGcZvals(buf);
+    }
+    zend_get_gc_buffer_use(buf, table, n);
+    return zend_std_get_properties(object);
 }
 
 /* create_object handler for P4 class. */
@@ -249,7 +261,7 @@ void register_p4_class(INIT_FUNC_ARGS)
     p4_object_handlers.clone_obj = NULL;
     p4_object_handlers.offset = XtOffsetOf(struct p4_object, std);
     p4_object_handlers.free_obj = p4_object_free_storage;
-    p4_object_handlers.dtor_obj = p4_object_destroy;
+    p4_object_handlers.get_gc = p4_get_gc;
 }
 
 /* Fetch the PHPClientAPI instance used by this instance from the pool. */
@@ -315,9 +327,9 @@ PHP_METHOD(P4, __get)
     if (!found) {
 	zval rv;
 	#if ( PHP_VERSION_ID < 80000) 
-    	zval *rval = zend_read_property(p4_ce, getThis(), name, sizeof(name) - 1, 0, &rv);
+    	zval *rval = zend_read_property(p4_ce, getThis(), name, name_len, 0, &rv);
 	#else 
-		zval *rval = zend_read_property(p4_ce, Z_OBJ_P(getThis()), name, sizeof(name) - 1, 0, &rv);
+		zval *rval = zend_read_property(p4_ce, Z_OBJ_P(getThis()), name, name_len, 0, &rv);
     #endif
 	ZVAL_DUP(return_value, rval);
 
@@ -366,15 +378,15 @@ PHP_METHOD(P4, __set)
         m << "Attempted to set read-only attribute: ";
         m.Append(name);
         zend_throw_exception_ex(get_p4_exception_ce(),
-                0 TSRMLS_CC, m.Text());
+                0 TSRMLS_CC, "%s", m.Text());
     }
 
     /* fallback to default php behaviour if attribute is not found. */
     if (!found) {
       	#if ( PHP_VERSION_ID < 80000)
-          zend_update_property(p4_ce, getThis(), name, sizeof(name) - 1, value TSRMLS_CC);
+          zend_update_property(p4_ce, getThis(), name, name_len, value TSRMLS_CC);
         #else
-            zend_update_property(p4_ce, Z_OBJ_P(getThis()), name, sizeof(name) - 1, value TSRMLS_CC);
+            zend_update_property(p4_ce, Z_OBJ_P(getThis()), name, name_len, value TSRMLS_CC);
         #endif
     }
 }
@@ -465,7 +477,7 @@ PHP_METHOD(P4, __call)
         msg << "Call to undefined method P4::";
         msg.Append(name);
         msg.Append("()");
-        php_error(E_ERROR, msg.Text(), 1);
+        php_error(E_ERROR, "%s", msg.Text());
         RETURN_NULL();
     }
 }
@@ -549,7 +561,11 @@ PHP_METHOD(P4, env)
     }
 
     client = get_client_api(getThis());
-    ZVAL_STRING(return_value, (char *)client->GetEnv(var));
+    const char *value = client->GetEnv(var);
+    if (!value) {
+        RETURN_NULL();
+    }
+    ZVAL_STRING(return_value, (char *)value);
 }
 /* }}} */
 
@@ -569,7 +585,11 @@ PHP_METHOD(P4, format_spec)
     client = get_client_api(getThis());
 
     // FormatSpec wraps estrdup, so don't duplicate from ZVAL_STRING
-    RETURN_STR(client->FormatSpec(type, hash));
+    zend_string *form = client->FormatSpec(type, hash);
+    if (!form) {
+        RETURN_NULL();
+    }
+    RETURN_STR(form);
 }
 /* }}} */
 
@@ -621,6 +641,15 @@ PHP_METHOD(P4, run)
     zend_string ** strArgs = (zend_string **) safe_emalloc(argc, sizeof(zend_string *), 0);
     for (int i = 0 ; i < argc; i++) {
         strArgs[i] = zval_get_string(&args[i]);
+    }
+
+    if (EG(exception)) {
+        for (int i = 0; i < argc; i++) {
+            zend_string_release(strArgs[i]);
+        }
+        efree(strArgs);
+        efree(args);
+        RETURN_THROWS();
     }
 
     if (PHP_PERFORCE_DEBUG) {
@@ -1019,9 +1048,12 @@ PHP_METHOD(P4, run_password)
      * When oldpass is empty send [newpass, newpass]; otherwise send
      * [oldpass, newpass, newpass]. */
     if (Z_TYPE_P(oldpass) == IS_STRING && Z_STRLEN_P(oldpass) > 0) {
+        Z_TRY_ADDREF_P(oldpass);
         add_next_index_zval(&input, oldpass);
     }
+    Z_TRY_ADDREF_P(newpass);
     add_next_index_zval(&input, newpass);
+    Z_TRY_ADDREF_P(newpass);
     add_next_index_zval(&input, newpass);
 
     object = getThis();
@@ -1235,6 +1267,40 @@ PHP_METHOD(P4, set_trace)
 }
 /* }}} */
 
+PHP_METHOD(P4, set_break)
+{
+    zval *callback;
+    PHPClientAPI *client;
+
+    if (zend_parse_parameters(ZEND_NUM_ARGS() TSRMLS_CC, (char *)"z", &callback) == FAILURE) {
+        RETURN_NULL();
+    }
+
+    if (Z_TYPE_P(callback) != IS_NULL && !zend_is_callable(callback, 0, NULL)) {
+        zend_type_error("P4::set_break() expects a callable or null");
+        RETURN_NULL();
+    }
+
+    client = get_client_api(getThis());
+
+    if (Z_TYPE_P(callback) == IS_NULL || Z_TYPE_P(callback) == IS_OBJECT) {
+        client->SetBreak(callback);
+        RETURN_NULL();
+    }
+
+    zval func, closure;
+    ZVAL_STRING(&func, "Closure::fromCallable");
+    ZVAL_UNDEF(&closure);
+    call_user_function(NULL, NULL, &func, &closure, 1, callback);
+    zval_ptr_dtor(&func);
+    if (Z_TYPE(closure) == IS_OBJECT) {
+        client->SetBreak(&closure);
+    }
+    zval_ptr_dtor(&closure);
+
+    RETURN_NULL();
+}
+
 
 /* {{{ proto string P4::env(string var)
     Get a extended value from the environment following the Perforce conventions,
@@ -1251,7 +1317,11 @@ PHP_METHOD(P4, get_evar)
     }
 
     client = get_client_api(getThis());
-    RETURN_STRING(client->GetEVar(var));
+    char *value = client->GetEVar(var);
+    if (!value) {
+        RETURN_NULL();
+    }
+    RETURN_STRING(value);
 }
 /* }}} */
 

@@ -62,6 +62,7 @@ class PHPMergeData
         void GetMergeHint(zval *return_value);
     
         void RunMergeTool(zval *return_value);
+        void Invalidate() { merger = 0; }
 
     private:
         int           debug;

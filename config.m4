@@ -166,6 +166,17 @@ if test "$PHP_PERFORCE" != "no"; then
     fi
     AC_MSG_RESULT([$ID_PATCH])
 
+    P4API_YEAR=`echo "$ID_API_REL" | awk -F. '{print $1}'`
+    P4API_RELEASE=`echo "$ID_API_REL" | awk -F. '{print $2}'`
+    AC_MSG_CHECKING([(P4PHP) P4API feature level])
+    if test -z "$P4API_YEAR" || test -z "$P4API_RELEASE"; then
+        AC_MSG_RESULT([no, error])
+        AC_MSG_ERROR([(P4PHP) cannot derive the P4API version from ($ID_API_REL)])
+    fi
+    P4APIVER_ID=`expr "$P4API_YEAR" \* 256 + "$P4API_RELEASE"`
+    CPPFLAGS="$CPPFLAGS -DP4APIVER_ID=$P4APIVER_ID"
+    AC_MSG_RESULT([$P4API_YEAR.$P4API_RELEASE ($P4APIVER_ID)])
+
     dnl define preprocessor macros
     AC_DEFINE_UNQUOTED(ID_API,   "$ID_API_REL/$ID_API_PATCH",   [Setting API ID])
     AC_DEFINE_UNQUOTED(ID_REL,   "$ID_REL",   [Setting release ID])
@@ -194,6 +205,7 @@ if test "$PHP_PERFORCE" != "no"; then
         dnl Linux
         *linux* )
             PHP_ADD_LIBRARY(rt, 1, PERFORCE_SHARED_LIBADD)
+            PERFORCE_SHARED_LIBADD="$PERFORCE_SHARED_LIBADD -Wl,--exclude-libs,ALL"
 
             LINUX_VER=26
             AC_MSG_NOTICE([(P4PHP) Linux version: $LINUX_VER])
